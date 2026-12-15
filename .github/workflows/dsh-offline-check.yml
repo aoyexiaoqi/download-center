@@ -63,17 +63,20 @@ jobs:
           subprocess.run(args+['--help'],check=True,timeout=45)
           p=subprocess.Popen(args+['--host','127.0.0.1','--port','18765','--no-open'],cwd=root.parent,stdout=open('ui-test.log','w'),stderr=subprocess.STDOUT)
           try:
-              for i in range(35):
+              client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor())
+              for i in range(45):
                   if p.poll() is not None:raise RuntimeError(p.returncode)
                   try:
-                      with urllib.request.urlopen('http://127.0.0.1:18765/',timeout=3) as r:
+                      url=re.search(r'http://127\.0\.0\.1:18765/\?token=[\w-]+',Path('ui-test.log').read_text(errors='replace'))
+                      if not url: time.sleep(1);continue
+                      with client.open(url[0],timeout=4) as r:
                           assert r.status==200 and len(r.read())>100
                       print('Local UI HTTP 200');break
-                  except OSError: time.sleep(1)
+                  except OSError as e: print(type(e).__name__,getattr(e,'code',None)); time.sleep(1)
               else:raise RuntimeError('UI timeout')
           finally:
               if p.poll() is None:subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F']);p.wait(timeout=10)
-              print(Path('ui-test.log').read_text(errors='replace')[-3000:]);Path('ui-test.log').unlink()
+              Path('ui-test.log').unlink()
           '@ | python -
       - name: Python and office
         run: |
@@ -149,10 +152,10 @@ jobs:
           cd kit
           @'
           # DSH 内网便携预览版
-          完整解压至短路径，运行 Install.cmd 检查，再运行 Start.cmd。浏览器访问 http://127.0.0.1:18765/ ，关闭服务用原窗口 Ctrl+C。首次进入设置，配置单位允许的模型地址和密钥。请勿选择公网提供商。默认工作目录 workspace，配置在 data。关闭后运行 Backup.cmd 备份 data，工作文件另存。还原时先关闭，保留旧 data，将备份内容解压还原到 data。
+          完整解压至短路径，运行 Install.cmd 检查，再运行 Start.cmd。请使用自动打开的浏览器页面或启动窗口显示的完整临时登录链接 ，关闭服务用原窗口 Ctrl+C。首次进入设置，配置单位允许的模型地址和密钥。请勿选择公网提供商。默认工作目录 workspace，配置在 data。关闭后运行 Backup.cmd 备份 data，工作文件另存。还原时先关闭，保留旧 data，将备份内容解压还原到 data。
           Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。Hermes-ACP.cmd 供 ACP 客户端启动独立兼容引擎，未自动融合；skills 为随附技能源文件。Playwright 使用包内无头 Chromium。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
           '@ | Set-Content README.md -Encoding utf8
-          Get-ChildItem -File -Recurse | Get-FileHash | ForEach-Object { $_.Hash + '  ' + (Resolve-Path -Relative $_.Path) } | Set-Content ../manifest.sha256
+          python -c "import pathlib,hashlib; f=open('../manifest.sha256','w',encoding='utf8'); [print(hashlib.file_digest(p.open('rb'),'sha256').hexdigest(),p.as_posix(),file=f) for p in pathlib.Path('.').rglob('*') if p.is_file()]"
           Move-Item ../manifest.sha256 .
           7z a -tzip -mx=3 ../DSH-Intranet-win-x64.zip .\* > ../zip.log
           if ($LASTEXITCODE) { exit 1 }
