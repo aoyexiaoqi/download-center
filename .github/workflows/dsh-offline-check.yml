@@ -21,11 +21,11 @@ jobs:
           cd kit
           New-Item -Type Directory -Path runtime,app,tools,workspace
           Copy-Item (Get-Command node.exe).Source runtime/node.exe
-          curl.exe -fLsS --retry 3 https://nodejs.org/dist/v24.22.3/LICENSE -o runtime/LICENSE.node
+          curl.exe -fLsS --retry 3 https://raw.githubusercontent.com/nodejs/node/v24.22.3/LICENSE -o runtime/LICENSE.node
           if ($LASTEXITCODE) { curl.exe -fLsS https://raw.githubusercontent.com/nodejs/node/v24.22.3/LICENSE -o runtime/LICENSE.node }
           cd app
           npm init -y
-          npm install --save-exact --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.2
+          npm install --prefer-offline --save-exact --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.2
           if ($LASTEXITCODE) { exit 1 }
       - name: Disable external search and check local UI
         run: |
@@ -47,7 +47,7 @@ jobs:
           print('disabled entries',found,flush=True)
           assert found>=8
           root=Path.cwd()
-          env='@echo off\nsetlocal\ncd /d "%~dp0"\nset "DSH_HOME=%~dp0data"\nset "PATH=%~dp0runtime;%~dp0runtime\python;%~dp0tools;%PATH%"\nset "PIP_NO_INDEX=1"\nset "npm_config_offline=true"\nset "HF_HUB_OFFLINE=1"\nif not exist workspace mkdir workspace\ncd workspace\n'
+          env='@echo off\nsetlocal\ncd /d "%~dp0"\nset "DSH_HOME=%~dp0data"\nset "PATH=%~dp0runtime;%~dp0runtime\python;%~dp0tools;%PATH%"\nset "PLAYWRIGHT_BROWSERS_PATH=%~dp0tools\browser"\nset "PIP_NO_INDEX=1"\nset "npm_config_offline=true"\nset "HF_HUB_OFFLINE=1"\nif not exist workspace mkdir workspace\ncd workspace\n'
           cli=r'"%~dp0runtime\node.exe" "%~dp0app\node_modules\@deepseek-ai\dsh\lib\bin.js" '
           def cmd(name,body):
               (root/(name+'.cmd')).write_text(env+body+'\n',encoding='ascii')
@@ -60,10 +60,10 @@ jobs:
           os.environ['DSH_HOME']=str(root.parent/'testhome')
           os.environ['npm_config_offline']='true'
           args=[str(root/'runtime/node.exe'),str((base/'dsh/lib/bin.js').resolve()),'--profile','web']
-          subprocess.run(args+['--help'],check=True)
-          p=subprocess.Popen(args+['--host','127.0.0.1','--port','18765','--no-open'],cwd=root.parent)
+          subprocess.run(args+['--help'],check=True,timeout=45)
+          p=subprocess.Popen(args+['--host','127.0.0.1','--port','18765','--no-open'],cwd=root.parent,stdout=open('ui-test.log','w'),stderr=subprocess.STDOUT)
           try:
-              for i in range(90):
+              for i in range(35):
                   if p.poll() is not None:raise RuntimeError(p.returncode)
                   try:
                       with urllib.request.urlopen('http://127.0.0.1:18765/',timeout=3) as r:
@@ -72,7 +72,8 @@ jobs:
                   except OSError: time.sleep(1)
               else:raise RuntimeError('UI timeout')
           finally:
-              if p.poll() is None:p.terminate();p.wait()
+              if p.poll() is None:subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F']);p.wait(timeout=10)
+              print(Path('ui-test.log').read_text(errors='replace')[-3000:]);Path('ui-test.log').unlink()
           '@ | python -
       - name: Python and office
         run: |
@@ -80,16 +81,76 @@ jobs:
           curl.exe -fsSL --retry 3 https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -o ../py.zip
           Expand-Archive ../py.zip runtime/python
           Add-Content runtime/python/python312._pth "Lib\site-packages"
+          Add-Content runtime/python/python312._pth "import site"
           python -m pip install --only-binary=:all: --target runtime/python/Lib/site-packages --report python-lock.json numpy pandas matplotlib python-docx openpyxl python-pptx pypdf pillow python-calamine xlsxwriter scipy scikit-learn pdfplumber rapidocr-onnxruntime mcp
           if ($LASTEXITCODE) { exit 1 }
           runtime/python/python.exe -c "import pandas,matplotlib,docx,openpyxl,pptx,pypdf,rapidocr_onnxruntime,mcp,sqlite3;print(sqlite3.sqlite_version)"
+      - name: Local browser and document tests
+        run: |
+          cd kit
+          $env:PLAYWRIGHT_BROWSERS_PATH="$pwd\tools\browser"
+          python -m pip install --target runtime/python/Lib/site-packages --upgrade playwright imageio-ffmpeg
+          if ($LASTEXITCODE) {exit 1}
+          runtime/python/python.exe -m playwright install chromium --only-shell
+          if ($LASTEXITCODE) {exit 1}
+          @'
+          import tempfile,os
+          from playwright.sync_api import sync_playwright
+          from docx import Document
+          from pptx import Presentation
+          from rapidocr_onnxruntime import RapidOCR
+          import pandas as pd, imageio_ffmpeg
+          print(imageio_ffmpeg.get_ffmpeg_exe())
+          ocr=RapidOCR()
+          with tempfile.TemporaryDirectory() as folder:
+              os.chdir(folder)
+              d=Document(); d.add_paragraph('offline');d.save('t.docx');assert Document('t.docx').paragraphs[0].text=='offline'
+              p=Presentation();p.slides.add_slide(p.slide_layouts[0]);p.save('t.pptx');assert len(Presentation('t.pptx').slides)==1
+              pd.DataFrame({'CT':[90,120]}).to_excel('t.xlsx');assert pd.read_excel('t.xlsx').CT.mean()==105
+              with sync_playwright() as pw:
+                  b=pw.chromium.launch();page=b.new_page();page.set_content('<p>offline</p>');assert page.inner_text('p')=='offline';b.close()
+          '@ | runtime/python/python.exe -
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Hermes ACP runtime
+        run: |
+          cd kit
+          $v=python -c "import platform;print(platform.python_version())"
+          curl.exe -fLsS --retry 3 "https://www.python.org/ftp/python/$v/python-$v-embed-amd64.zip" -o ../hp.zip
+          Expand-Archive ../hp.zip hermes
+          Add-Content hermes/python314._pth "Lib\site-packages"
+          Add-Content hermes/python314._pth "import site"
+          curl.exe -fLsS --retry 3 https://codeload.github.com/NousResearch/hermes-agent/zip/287b35990519e21362574226143b737ad05ac9f2 -o ../hermes.zip
+          7z x ../hermes.zip -o../src > ../extract.log
+          $src=(Get-ChildItem ../src -Directory | Select-Object -First 1).FullName
+          python -m pip install --target hermes/Lib/site-packages --report hermes-lock.json "$($src)[acp]"
+          if ($LASTEXITCODE) {exit 1}
+          Copy-Item "$src/skills" skills -Recurse
+          Copy-Item "$src/LICENSE" hermes/LICENSE.hermes
+          mkdir defaults
+          "agent:…  disabled_toolsets: [web, search]" -replace '…', [Environment]::NewLine | Set-Content defaults/config.yaml
+          $env:HERMES_HOME="$pwd\..\test-hermes"
+          hermes/python.exe -c "from acp_adapter.entry import main; import hermes_cli.main; print('ACP imported')"
+          if ($LASTEXITCODE) {exit 1}
+          @'
+          @echo off
+          setlocal
+          set "HERMES_HOME=%~dp0data\hermes"
+          set "PIP_NO_INDEX=1"
+          set "UV_OFFLINE=1"
+          if not exist "%HERMES_HOME%" mkdir "%HERMES_HOME%"
+          if not exist "%HERMES_HOME%\config.yaml" copy "%~dp0defaults\config.yaml" "%HERMES_HOME%\config.yaml" >nul
+          cd /d "%~dp0workspace"
+          "%~dp0hermes\python.exe" -m acp_adapter
+          '@ | Set-Content Hermes-ACP.cmd -Encoding ascii
       - name: Pack
         run: |
           cd kit
           @'
           # DSH 内网便携预览版
           完整解压至短路径，运行 Install.cmd 检查，再运行 Start.cmd。浏览器访问 http://127.0.0.1:18765/ ，关闭服务用原窗口 Ctrl+C。首次进入设置，配置单位允许的模型地址和密钥。请勿选择公网提供商。默认工作目录 workspace，配置在 data。关闭后运行 Backup.cmd 备份 data，工作文件另存。还原时先关闭，保留旧 data，将备份内容解压还原到 data。
-          Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
+          Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。Hermes-ACP.cmd 供 ACP 客户端启动独立兼容引擎，未自动融合；skills 为随附技能源文件。Playwright 使用包内无头 Chromium。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
           '@ | Set-Content README.md -Encoding utf8
           Get-ChildItem -File -Recurse | Get-FileHash | ForEach-Object { $_.Hash + '  ' + (Resolve-Path -Relative $_.Path) } | Set-Content ../manifest.sha256
           Move-Item ../manifest.sha256 .
