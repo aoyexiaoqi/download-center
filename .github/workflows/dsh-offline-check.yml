@@ -1,0 +1,25 @@
+name: DSH Windows x64 build check
+on:
+  push:
+    paths: ['.github/workflows/dsh-offline-check.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: 5cbf6b8d614020bb10f4c1343b0f26c61a40767f
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: npm install -g pnpm@11.28.5
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run package:desktop:win:x64 --check --build-version 0.3.0-rc.2 --unsigned
