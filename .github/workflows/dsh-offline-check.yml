@@ -26,10 +26,13 @@ jobs:
           python -m pip install uv
           uv export --project "$src" --frozen --no-dev --no-emit-project --extra acp --output-file hermes-lock.txt
           if ($LASTEXITCODE) {exit 1}
-          uv pip install --python (Get-Command python.exe).Source --target hermes/Lib/site-packages --no-deps -r hermes-lock.txt "$src"
+          uv pip install --python (Get-Command python.exe).Source --target hermes/Lib/site-packages --no-deps -r hermes-lock.txt
           if ($LASTEXITCODE) {exit 1}
           Copy-Item "$src/uv.lock" hermes/uv.lock
           if ($LASTEXITCODE) {exit 1}
+          Move-Item "$src" hermes/src
+          Add-Content hermes/python314._pth "src"
+          $src="$pwd/hermes/src"
           Copy-Item "$src/skills" skills -Recurse
           Copy-Item "$src/LICENSE" hermes/LICENSE.hermes
           mkdir defaults
