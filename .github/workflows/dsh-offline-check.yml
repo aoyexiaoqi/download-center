@@ -5,7 +5,55 @@ on:
   workflow_dispatch:
 permissions: {}
 jobs:
+  hermes:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Hermes ACP runtime
+        run: |
+          mkdir kit
+          cd kit
+          $v=python -c "import platform;print(platform.python_version())"
+          curl.exe -fLsS --retry 3 "https://www.python.org/ftp/python/$v/python-$v-embed-amd64.zip" -o ../hp.zip
+          Expand-Archive ../hp.zip hermes
+          Add-Content hermes/python314._pth "Lib\site-packages"
+          Add-Content hermes/python314._pth "import site"
+          curl.exe -fLsS --retry 3 https://codeload.github.com/NousResearch/hermes-agent/zip/287b35990519e21362574226143b737ad05ac9f2 -o ../hermes.zip
+          7z x ../hermes.zip -o../src > ../extract.log
+          $src=(Get-ChildItem ../src -Directory | Select-Object -First 1).FullName
+          python -m pip install --target hermes/Lib/site-packages --report hermes-lock.json "$($src)[acp]"
+          if ($LASTEXITCODE) {exit 1}
+          Copy-Item "$src/skills" skills -Recurse
+          Copy-Item "$src/LICENSE" hermes/LICENSE.hermes
+          mkdir defaults
+          "agent:…  disabled_toolsets: [web, search]" -replace '…', [Environment]::NewLine | Set-Content defaults/config.yaml
+          $env:HERMES_HOME="$pwd\..\test-hermes"
+          hermes/python.exe -c "from acp_adapter.entry import main; import hermes_cli.main; print('ACP imported')"
+          if ($LASTEXITCODE) {exit 1}
+          @'
+          @echo off
+          setlocal
+          set "HERMES_HOME=%~dp0data\hermes"
+          set "PIP_NO_INDEX=1"
+          set "UV_OFFLINE=1"
+          if not exist "%HERMES_HOME%" mkdir "%HERMES_HOME%"
+          if not exist "%HERMES_HOME%\config.yaml" copy "%~dp0defaults\config.yaml" "%HERMES_HOME%\config.yaml" >nul
+          cd /d "%~dp0workspace"
+          "%~dp0hermes\python.exe" -m acp_adapter
+          '@ | Set-Content Hermes-ACP.cmd -Encoding ascii
+      - run: |
+          cd kit
+          7z a -tzip -mx=1 ../hermes-win.zip .\* > ../hermes.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hermes-win
+          path: hermes-win.zip
+          compression-level: 0
   build:
+    permissions:
+      actions: read
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
@@ -47,7 +95,7 @@ jobs:
           print('disabled entries',found,flush=True)
           assert found>=8
           root=Path.cwd()
-          env='@echo off\nsetlocal\ncd /d "%~dp0"\nset "DSH_HOME=%~dp0data"\nset "PATH=%~dp0runtime;%~dp0runtime\python;%~dp0tools;%PATH%"\nset "PLAYWRIGHT_BROWSERS_PATH=%~dp0tools\browser"\nset "PIP_NO_INDEX=1"\nset "npm_config_offline=true"\nset "HF_HUB_OFFLINE=1"\nif not exist workspace mkdir workspace\ncd workspace\n'
+          env='@echo off\nsetlocal\ncd /d "%~dp0"\nset "DSH_HOME=%~dp0data"\nset "PATH=%~dp0runtime;%~dp0runtime\\python;%~dp0tools;%PATH%"\nset "PLAYWRIGHT_BROWSERS_PATH=%~dp0tools\\browser"\nset "PIP_NO_INDEX=1"\nset "npm_config_offline=true"\nset "HF_HUB_OFFLINE=1"\nif not exist workspace mkdir workspace\ncd workspace\n'
           cli=r'"%~dp0runtime\node.exe" "%~dp0app\node_modules\@deepseek-ai\dsh\lib\bin.js" '
           def cmd(name,body):
               (root/(name+'.cmd')).write_text(env+body+'\n',encoding='ascii')
@@ -105,56 +153,34 @@ jobs:
           import pandas as pd, imageio_ffmpeg
           print(imageio_ffmpeg.get_ffmpeg_exe())
           ocr=RapidOCR()
-          with tempfile.TemporaryDirectory() as folder:
-              os.chdir(folder)
+          from contextlib import chdir
+          with tempfile.TemporaryDirectory() as folder, chdir(folder):
               d=Document(); d.add_paragraph('offline');d.save('t.docx');assert Document('t.docx').paragraphs[0].text=='offline'
               p=Presentation();p.slides.add_slide(p.slide_layouts[0]);p.save('t.pptx');assert len(Presentation('t.pptx').slides)==1
               pd.DataFrame({'CT':[90,120]}).to_excel('t.xlsx');assert pd.read_excel('t.xlsx').CT.mean()==105
               with sync_playwright() as pw:
                   b=pw.chromium.launch();page=b.new_page();page.set_content('<p>offline</p>');assert page.inner_text('p')=='offline';b.close()
           '@ | runtime/python/python.exe -
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - name: Hermes ACP runtime
+      - name: Include verified Hermes if ready
+        shell: pwsh
         run: |
-          cd kit
-          $v=python -c "import platform;print(platform.python_version())"
-          curl.exe -fLsS --retry 3 "https://www.python.org/ftp/python/$v/python-$v-embed-amd64.zip" -o ../hp.zip
-          Expand-Archive ../hp.zip hermes
-          Add-Content hermes/python314._pth "Lib\site-packages"
-          Add-Content hermes/python314._pth "import site"
-          curl.exe -fLsS --retry 3 https://codeload.github.com/NousResearch/hermes-agent/zip/287b35990519e21362574226143b737ad05ac9f2 -o ../hermes.zip
-          7z x ../hermes.zip -o../src > ../extract.log
-          $src=(Get-ChildItem ../src -Directory | Select-Object -First 1).FullName
-          python -m pip install --target hermes/Lib/site-packages --report hermes-lock.json "$($src)[acp]"
-          if ($LASTEXITCODE) {exit 1}
-          Copy-Item "$src/skills" skills -Recurse
-          Copy-Item "$src/LICENSE" hermes/LICENSE.hermes
-          mkdir defaults
-          "agent:…  disabled_toolsets: [web, search]" -replace '…', [Environment]::NewLine | Set-Content defaults/config.yaml
-          $env:HERMES_HOME="$pwd\..\test-hermes"
-          hermes/python.exe -c "from acp_adapter.entry import main; import hermes_cli.main; print('ACP imported')"
-          if ($LASTEXITCODE) {exit 1}
-          @'
-          @echo off
-          setlocal
-          set "HERMES_HOME=%~dp0data\hermes"
-          set "PIP_NO_INDEX=1"
-          set "UV_OFFLINE=1"
-          if not exist "%HERMES_HOME%" mkdir "%HERMES_HOME%"
-          if not exist "%HERMES_HOME%\config.yaml" copy "%~dp0defaults\config.yaml" "%HERMES_HOME%\config.yaml" >nul
-          cd /d "%~dp0workspace"
-          "%~dp0hermes\python.exe" -m acp_adapter
-          '@ | Set-Content Hermes-ACP.cmd -Encoding ascii
+          $env:GH_TOKEN = "${{ github.token }}"
+          for ($i=0; $i -lt 20; $i++) {
+            gh run download $env:GITHUB_RUN_ID -R $env:GITHUB_REPOSITORY -n hermes-win -D . 2>$null
+            if (Test-Path hermes-win.zip) {break}
+            Start-Sleep 5
+          }
+          if (Test-Path hermes-win.zip) { 7z x hermes-win.zip -okit -y > ../merge.log; if ($LASTEXITCODE) {exit 1} }
+          else {Write-Warning 'No Hermes component'; exit 0}
       - name: Pack
         run: |
           cd kit
           @'
           # DSH 内网便携预览版
           完整解压至短路径，运行 Install.cmd 检查，再运行 Start.cmd。请使用自动打开的浏览器页面或启动窗口显示的完整临时登录链接 ，关闭服务用原窗口 Ctrl+C。首次进入设置，配置单位允许的模型地址和密钥。请勿选择公网提供商。默认工作目录 workspace，配置在 data。关闭后运行 Backup.cmd 备份 data，工作文件另存。还原时先关闭，保留旧 data，将备份内容解压还原到 data。
-          Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。Hermes-ACP.cmd 供 ACP 客户端启动独立兼容引擎，未自动融合；skills 为随附技能源文件。Playwright 使用包内无头 Chromium。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
+          Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。如包含 Hermes-ACP.cmd，则供 ACP 客户端启动独立兼容引擎，未自动融合；skills 为随附技能源文件。Playwright 使用包内无头 Chromium。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
           '@ | Set-Content README.md -Encoding utf8
+          if (!(Test-Path Hermes-ACP.cmd)) { Add-Content README.md "此包不含 Hermes。" }
           python -c "import pathlib,hashlib; f=open('../manifest.sha256','w',encoding='utf8'); [print(hashlib.file_digest(p.open('rb'),'sha256').hexdigest(),p.as_posix(),file=f) for p in pathlib.Path('.').rglob('*') if p.is_file()]"
           Move-Item ../manifest.sha256 .
           7z a -tzip -mx=3 ../DSH-Intranet-win-x64.zip .\* > ../zip.log
