@@ -1,25 +1,118 @@
-name: DSH Windows x64 build check
+name: DSH offline Windows
 on:
   push:
     paths: ['.github/workflows/dsh-offline-check.yml']
   workflow_dispatch:
 permissions: {}
 jobs:
-  check:
+  build:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: deepseek-ai/deepseek-harness
-          ref: 5cbf6b8d614020bb10f4c1343b0f26c61a40767f
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-python@v5
         with:
-          dotnet-version: 10.0.x
-      - run: npm install -g pnpm@11.28.5
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run package:desktop:win:x64 --check --build-version 0.3.0-rc.2 --unsigned
+          python-version: '3.12'
+      - name: Stage runtime
+        run: |
+          mkdir kit
+          cd kit
+          New-Item -Type Directory -Path runtime,app,tools,workspace
+          Copy-Item (Get-Command node.exe).Source runtime/node.exe
+          curl.exe -fLsS --retry 3 https://nodejs.org/dist/v24.22.3/LICENSE -o runtime/LICENSE.node
+          if ($LASTEXITCODE) { curl.exe -fLsS https://raw.githubusercontent.com/nodejs/node/v24.22.3/LICENSE -o runtime/LICENSE.node }
+          cd app
+          npm init -y
+          npm install --save-exact --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.2
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Disable external search and check local UI
+        run: |
+          cd kit
+          @'
+          from pathlib import Path
+          import re,subprocess,time,urllib.request,os
+          base=Path('app/node_modules/@deepseek-ai')
+          found=0
+          for folder in ['dsh-base','dsh-web-app','dsh-headless']:
+              for p in (base/folder).rglob('*.yml'):
+                  raw=p.read_text('utf8')
+                  def strip(m):
+                      global found
+                      found+=1
+                      return re.sub(r'(?m)^ +disabled:.*\n','',m[0]).rstrip()+'\n'+m[1]+'  disabled: true\n'
+                  s=re.sub(r'(?m)^( +)- id: (?:tool-web|web-search-deepseek|web-fetch-http|web-deepseek-api|ui-settings-web-search|latest-reminder|desktop-product-telemetry|session-telemetry-otel) *\n(?:^\1  .*\n)*',strip,raw)
+                  if s!=raw:p.write_text(s,encoding='utf8')
+          print('disabled entries',found,flush=True)
+          assert found>=8
+          root=Path.cwd()
+          env='@echo off\nsetlocal\ncd /d "%~dp0"\nset "DSH_HOME=%~dp0data"\nset "PATH=%~dp0runtime;%~dp0runtime\python;%~dp0tools;%PATH%"\nset "PIP_NO_INDEX=1"\nset "npm_config_offline=true"\nset "HF_HUB_OFFLINE=1"\nif not exist workspace mkdir workspace\ncd workspace\n'
+          cli=r'"%~dp0runtime\node.exe" "%~dp0app\node_modules\@deepseek-ai\dsh\lib\bin.js" '
+          def cmd(name,body):
+              (root/(name+'.cmd')).write_text(env+body+'\n',encoding='ascii')
+          cmd('Start',cli+'--profile web --host 127.0.0.1 --port 18765\nif errorlevel 1 pause')
+          cmd('CLI',cli+'%*')
+          cmd('Shell','cmd /k')
+          cmd('Doctor',cli+'--version || exit /b 1\npython -c "import numpy,pandas,matplotlib,docx,openpyxl,pptx,pypdf,PIL,sqlite3;print(sqlite3.sqlite_version)" || exit /b 1\necho OK\npause')
+          cmd('Install','if not exist "%DSH_HOME%" mkdir "%DSH_HOME%"\ncall "%~dp0Doctor.cmd"')
+          cmd('Backup','powershell -NoProfile -Command "Compress-Archive -LiteralPath $env:DSH_HOME -DestinationPath (Join-Path (Split-Path $env:DSH_HOME) (Get-Date -Format yyyyMMddHHmmss))"')
+          os.environ['DSH_HOME']=str(root.parent/'testhome')
+          os.environ['npm_config_offline']='true'
+          args=[str(root/'runtime/node.exe'),str((base/'dsh/lib/bin.js').resolve()),'--profile','web']
+          subprocess.run(args+['--help'],check=True)
+          p=subprocess.Popen(args+['--host','127.0.0.1','--port','18765','--no-open'],cwd=root.parent)
+          try:
+              for i in range(90):
+                  if p.poll() is not None:raise RuntimeError(p.returncode)
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:18765/',timeout=3) as r:
+                          assert r.status==200 and len(r.read())>100
+                      print('Local UI HTTP 200');break
+                  except OSError: time.sleep(1)
+              else:raise RuntimeError('UI timeout')
+          finally:
+              if p.poll() is None:p.terminate();p.wait()
+          '@ | python -
+      - name: Python and office
+        run: |
+          cd kit
+          curl.exe -fsSL --retry 3 https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -o ../py.zip
+          Expand-Archive ../py.zip runtime/python
+          Add-Content runtime/python/python312._pth "Lib\site-packages"
+          python -m pip install --only-binary=:all: --target runtime/python/Lib/site-packages --report python-lock.json numpy pandas matplotlib python-docx openpyxl python-pptx pypdf pillow python-calamine xlsxwriter scipy scikit-learn pdfplumber rapidocr-onnxruntime mcp
+          if ($LASTEXITCODE) { exit 1 }
+          runtime/python/python.exe -c "import pandas,matplotlib,docx,openpyxl,pptx,pypdf,rapidocr_onnxruntime,mcp,sqlite3;print(sqlite3.sqlite_version)"
+      - name: Pack
+        run: |
+          cd kit
+          @'
+          # DSH 内网便携预览版
+          完整解压至短路径，运行 Install.cmd 检查，再运行 Start.cmd。浏览器访问 http://127.0.0.1:18765/ ，关闭服务用原窗口 Ctrl+C。首次进入设置，配置单位允许的模型地址和密钥。请勿选择公网提供商。默认工作目录 workspace，配置在 data。关闭后运行 Backup.cmd 备份 data，工作文件另存。还原时先关闭，保留旧 data，将备份内容解压还原到 data。
+          Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
+          '@ | Set-Content README.md -Encoding utf8
+          Get-ChildItem -File -Recurse | Get-FileHash | ForEach-Object { $_.Hash + '  ' + (Resolve-Path -Relative $_.Path) } | Set-Content ../manifest.sha256
+          Move-Item ../manifest.sha256 .
+          7z a -tzip -mx=3 ../DSH-Intranet-win-x64.zip .\* > ../zip.log
+          if ($LASTEXITCODE) { exit 1 }
+          cd ..
+          7z t DSH-Intranet-win-x64.zip | Select-Object -Last 6
+          if ($LASTEXITCODE) { exit 1 }
+          (Get-FileHash DSH-Intranet-win-x64.zip).Hash | Set-Content DSH-Intranet-win-x64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-win
+          path: DSH-Intranet-win-x64.zip*
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: offline-win
+      - run: gh release create "dsh-intranet-$GITHUB_RUN_NUMBER" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "DSH 内网便携预览版 $GITHUB_RUN_NUMBER" --notes "禁用公网搜索和抓取。仅做 Windows Server 本地 UI 冒烟测试，未通过 Win11 断网验收，不含 Hermes 深度移植。" DSH-Intranet-win-x64.zip*
+        env:
+          GH_TOKEN: ${{ github.token }}
