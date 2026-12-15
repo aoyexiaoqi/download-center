@@ -21,7 +21,7 @@ jobs:
           Add-Content hermes/python314._pth "Lib\site-packages"
           Add-Content hermes/python314._pth "import site"
           curl.exe -fLsS --retry 3 https://codeload.github.com/NousResearch/hermes-agent/zip/287b35990519e21362574226143b737ad05ac9f2 -o ../hermes.zip
-          7z x ../hermes.zip -o../src > ../extract.log
+          7z x ../hermes.zip "-o../src" > ../extract.log
           $src=(Get-ChildItem ../src -Directory | Select-Object -First 1).FullName
           python -m pip install --target hermes/Lib/site-packages --report hermes-lock.json "$($src)[acp]"
           if ($LASTEXITCODE) {exit 1}
@@ -170,8 +170,8 @@ jobs:
             if (Test-Path hermes-win.zip) {break}
             Start-Sleep 5
           }
-          if (Test-Path hermes-win.zip) { 7z x hermes-win.zip -okit -y > ../merge.log; if ($LASTEXITCODE) {exit 1} }
-          else {Write-Warning 'No Hermes component'; exit 0}
+          if (Test-Path hermes-win.zip) { 7z x hermes-win.zip "-okit" -y > ../merge.log; if ($LASTEXITCODE) {exit 1} }
+          else {throw 'Missing Hermes component'}
       - name: Pack
         run: |
           cd kit
@@ -180,7 +180,7 @@ jobs:
           完整解压至短路径，运行 Install.cmd 检查，再运行 Start.cmd。请使用自动打开的浏览器页面或启动窗口显示的完整临时登录链接 ，关闭服务用原窗口 Ctrl+C。首次进入设置，配置单位允许的模型地址和密钥。请勿选择公网提供商。默认工作目录 workspace，配置在 data。关闭后运行 Backup.cmd 备份 data，工作文件另存。还原时先关闭，保留旧 data，将备份内容解压还原到 data。
           Shell.cmd 打开内置工具环境。python 可用办公、分析和 OCR 库。如包含 Hermes-ACP.cmd，则供 ACP 客户端启动独立兼容引擎，未自动融合；skills 为随附技能源文件。Playwright 使用包内无头 Chromium。CLI.cmd --help 查看命令。默认配置禁用搜索和网页抓取。未设置系统网络隔离，脚本和自行添加的插件仍可能联网。未完成 Win11 断网测试或内网推理验收。此为独立便携版，勿覆盖已有 DSH。
           '@ | Set-Content README.md -Encoding utf8
-          if (!(Test-Path Hermes-ACP.cmd)) { Add-Content README.md "此包不含 Hermes。" }
+          if (!(Test-Path Hermes-ACP.cmd)) { throw "Missing Hermes" }
           python -c "import pathlib,hashlib; f=open('../manifest.sha256','w',encoding='utf8'); [print(hashlib.file_digest(p.open('rb'),'sha256').hexdigest(),p.as_posix(),file=f) for p in pathlib.Path('.').rglob('*') if p.is_file()]"
           Move-Item ../manifest.sha256 .
           7z a -tzip -mx=3 ../DSH-Intranet-win-x64.zip .\* > ../zip.log
